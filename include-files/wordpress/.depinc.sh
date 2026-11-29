@@ -173,14 +173,26 @@ _dep_maint_put(){
 
 # .maintenance を削除し、消えたことまで確認する（0 = 消えた / 1 = まだ残っている）。
 # 失敗の手がかりは $_dep_maint_out に入れて持ち帰る。
+#
+# 消す前に、中身を期限切れの時刻（$upgrading = 0）で書き直す。消えたことを確かめた後も、
+# ウェブ側の WordPress が消す前の .maintenance を読み続け、書いた時刻の期限が切れるまで
+# （DEP_MAINTENANCE_MAX_MINUTES ＋ WordPress の 10 分。既定で 25 分）503 のままになったことが
+# あるため（artstriennale.city.chiba.jp のステージング、2026-11-27。PHP のキャッシュか、
+# 共有ストレージの反映の遅れが疑われるが未確認）。古い中身が見えても、期限切れの時刻を読めば
+# WordPress はメンテが終わったと判断する。書き直せなくても、そのまま消しに進む。
 _dep_maint_rm(){
   _dep_maint_out=""
+  local expired='<?php $upgrading = 0; ?>'
 
   if [ "$DEP_COMMAND" = "lftp" ]; then
     # lftp の rm は失敗しても 0 を返すことがあるため、同じセッションで ls を実行し、
     # 出力が空である（= 残っていない）ことをもって成功と判断する。
-    # stderr は捨てる。ファイルが無いときの "not found" が正常系として出るため。
-    _dep_maint_out="$(_dep_lftp "rm -f \"$_dep_maint_file\"; ls \"$_dep_maint_file\"" 2>/dev/null)"
+    # stderr は捨てる。ファイルが無いときの "not found" や、書き直しの put の失敗が出るため。
+    local tmp
+    tmp="$(mktemp)"
+    printf '%s' "$expired" > "$tmp"
+    _dep_maint_out="$(_dep_lftp "put \"$tmp\" -o \"$_dep_maint_file\"; rm -f \"$_dep_maint_file\"; ls \"$_dep_maint_file\"" 2>/dev/null)"
+    rm -f "$tmp"
     [ -z "$_dep_maint_out" ]
     return
   fi
@@ -188,8 +200,10 @@ _dep_maint_rm(){
   # 消えなかった場合に備えて、rm のエラーとファイル・親ディレクトリのパーミッションを
   # 持ち帰る。「なぜ消えないのか」が分かるのはこの瞬間だけで、後から SSH で見に行っても
   # 状況（特にパーミッション）は after_sync の chmod で変わってしまっている。
+  # 書き直すのはファイルがあるときだけ（無いときに作らない）。書けなくても黙って消しに進む。
   _dep_maint_out="$(_dep_ssh "
     f='$_dep_maint_file'
+    [ -e \"\$f\" ] && printf '%s' '$expired' 2>/dev/null > \"\$f\"
     rm -f \"\$f\"
     [ -e \"\$f\" ] || exit 0
     ls -ld \"\$f\" \"\$(dirname \"\$f\")\"
