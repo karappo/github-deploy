@@ -1,6 +1,6 @@
 # github-deploy
 
-GitHub Actions を使ったデプロイスクリプト集です。rsync または lftp でファイルをサーバーに転送します。
+GitHub に push した内容を、rsync または lftp でサーバーに転送するデプロイスクリプト集です。ふだんは GitHub Actions から実行します。IP 制限などで Actions から接続できないサーバーには、手元の mac から実行します（[手元版](local/README.md)）。
 
 ## 動作フロー
 
@@ -42,6 +42,10 @@ flowchart LR
 - **ブランチごとの環境切り替え** — 環境変数の命名規則で本番・ステージング等を自動判別
 - **カスタマイズ可能な前後処理** — [include file](#include-file)で同期前後に任意のスクリプトを実行
 - **除外ファイル指定** — [ignore file](#ignore-file)でデプロイ対象外を管理
+- **手元からも実行できる** — IP 制限などで GitHub Actions から接続できないサーバーには、同じ設定・include file・ignore file のまま手元の mac から実行できる（[手元版](local/README.md)）
+
+> **Note**
+> このリポジトリは公開しています。クライアント名・サイトの URL・サーバーの情報は書かないでください（コミットメッセージや issue も同じです）。
 
 ## セットアップ
 
