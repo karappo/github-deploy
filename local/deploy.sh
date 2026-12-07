@@ -201,7 +201,10 @@ cleanup(){
   fi
 
   if [ -n "$ssh_ctl_dir" ]; then
-    "$real_ssh" -o ControlPath="$ssh_ctl_dir/m" -O exit _ >/dev/null 2>&1
+    local sock
+    for sock in "$ssh_ctl_dir"/*; do
+      [ -S "$sock" ] && "$real_ssh" -o ControlPath="$sock" -O exit _ >/dev/null 2>&1
+    done
     rm -rf "$ssh_ctl_dir"
   fi
 
@@ -512,13 +515,15 @@ ask_password(){
 if [ "$DEP_COMMAND" = rsync ]; then
   # ssh の接続を1本にまとめる（パスワードを聞かれるのも1回で済み、連続接続を弾くホストでも通りやすい）。
   # rsync も include も PATH の ssh を呼ぶので、ここで差し込む。
-  # ControlPath は長さの上限（104 文字）があるので短い場所に置く
+  # ControlPath は長さの上限（104 文字）があるので短い場所に置く。
+  # 接続先ごとに分ける（%C）。分けないと、最後のタグの push（GitHub への ssh）が
+  # サーバーへの接続に乗ってしまい、失敗する
   [ -n "$real_ssh" ] || die "ssh がありません"
   ssh_ctl_dir="$(mktemp -d /tmp/gdssh.XXXXXX 2>/dev/null || mktemp -d "$work/ssh.XXXXXX")"
   mkdir -p "$work/bin"
   cat > "$work/bin/ssh" <<EOF
 #!/bin/sh
-exec "$real_ssh" -o ControlMaster=auto -o ControlPath="$ssh_ctl_dir/m" -o ControlPersist=300 "\$@"
+exec "$real_ssh" -o ControlMaster=auto -o ControlPath="$ssh_ctl_dir/%C" -o ControlPersist=300 "\$@"
 EOF
   chmod +x "$work/bin/ssh"
   PATH="$work/bin:$PATH"
