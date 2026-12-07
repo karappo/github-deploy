@@ -321,7 +321,19 @@ wait_server(){
 }
 
 vpn_connect(){
-  [ -n "$DEP_VPN" ] || return 0
+  if [ -z "$DEP_VPN" ]; then
+    # VPN を使わない設定でも、届かないことを先に知らせる。IP 制限のある場所から VPN なしで
+    # 実行すると、ssh・lftp が長く待ったあとに分かりにくいエラーで止まるため。
+    # 踏み台（ProxyJump など）を通す設定や、lftp の file://（試験用）では、nc で直接確かめられないので確かめない
+    case "$DEP_HOST" in file://*) return 0 ;; esac
+    if [ "$DEP_COMMAND" = rsync ] && "$real_ssh" -G ${DEP_PORT:+-p "$DEP_PORT"} "$DEP_USER@$DEP_HOST" 2>/dev/null | grep -qiE '^(proxyjump|proxycommand) '; then
+      return 0
+    fi
+    wait_server 2 || die "サーバー ($server_hp) に届きません" \
+      "IP 制限のあるサーバーなら、許可された場所から実行するか、VPN に接続してから実行してください。" \
+      "（VPN に自動で接続する設定や、そのためのコマンドがあるサイトでは、それを使ってください）"
+    return 0
+  fi
   command -v osascript >/dev/null || die "VPN の接続は macOS でだけ使えます（DEP_VPN: $DEP_VPN）"
 
   # すでに届くなら（VPN に接続済みなど）そのまま使い、終わっても切断しない
