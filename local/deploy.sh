@@ -78,6 +78,13 @@ if [ -z "$branch" ]; then
   usage
   exit 1
 fi
+# `npm run deploy main --dry-run` では、npm が --dry-run を自分の設定として受け取り、
+# こちらには届かない（代わりに npm_config_dry_run=true が立つ）。一覧だけのつもりで
+# 確認まで進まないよう、--dry-run が付いたものとして扱う
+if [ "$dry_run" = 0 ] && [ "${npm_config_dry_run:-}" = true ]; then
+  dry_run=1
+  log "- npm が --dry-run を受け取ったので、--dry-run として扱います"
+fi
 
 # ------------------------------------------------------------------
 # Homebrew の GNU 版のコマンドを先に使う
