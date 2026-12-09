@@ -468,6 +468,7 @@ before_sync(){
 after_sync(){
   # パーミッション設定は SSH 前提。lftp(FTP) では実施できないため skip。
   if [ "$DEP_COMMAND" != "lftp" ]; then
+    # サーバーが返す行にも [DEPLOY] を付けて、ほかのログとそろえる
     _dep_ssh "
       cd '$DEP_HOST_DIR'
       echo '--- Set Permissions -------------'
@@ -476,7 +477,7 @@ after_sync(){
       find ./ -name .htaccess -exec chmod 604 {} \;
       find ./ -name wp-config.php -exec chmod 400 {} \;
       echo '---------------------------------'
-    "
+    " 2>&1 | while IFS= read -r l; do log "$l"; done
   fi
 
   # サイト固有の処理（.depinc-extra.sh で定義。無ければ何もしない）

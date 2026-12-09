@@ -784,9 +784,10 @@ export_state=sent
 export_move "$deployed_dir" && { cd "$src" || die "$src に移動できません"; }
 
 if type after_sync >/dev/null 2>&1; then
-  echo -n "$log_label- after_sync -> Processing... "
+  # after_sync が出すログ（パーミッション設定など）を次の行から始められるよう、ここで改行する（GitHub Actions 版と同じ）
+  log "- after_sync -> Processing..."
   after_sync
-  echo " -> Done."
+  log " -> Done."
 fi
 
 # メンテ表示をすぐに解除する（タグの push を待たせない）。失敗したらジョブを失敗にする
