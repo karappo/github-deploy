@@ -215,6 +215,59 @@ fi
 # 表示の解除などの後始末をここで保証する。
 trap 'type on_teardown >/dev/null 2>&1 && on_teardown' EXIT
 
+# ----------------
+# ship tag
+# 本番（main / master）へのデプロイが成功したら、デプロイしたコミットに ship-YYYYMMDD（日本時間）のタグを付けて push する。
+# 同じ日の2回目以降は ship-YYYYMMDD-2、-3 …。同じコミットにその日のタグがもう付いていれば（ジョブの再実行など）付けない。
+# タグを付けられなくても、デプロイはもう済んでいるので、警告を出すだけで失敗にはしない。
+#   DEP_SHIP_TAG=false        付けない
+#   DEP_SHIP_TAG_PREFIX=xxx-  頭の部分を変える（既定 ship-。クライアント納品の案件なら nouhin- など）
+# GitHub Actions のトークンに書き込みの権限が要る（無ければ deploy.yml に permissions: contents: write を足す）
+
+ship_tag()
+{
+  [ "${GITHUB_ACTIONS:-}" = "true" ] || return 0
+  case "${GITHUB_REF_NAME:-}" in
+    main|master) ;;
+    *) return 0 ;;
+  esac
+  if [ "${DEP_SHIP_TAG:-true}" = "false" ]; then
+    log "- ship tag -> skipped (DEP_SHIP_TAG=false)"
+    return 0
+  fi
+
+  local base="${DEP_SHIP_TAG_PREFIX:-ship-}$(TZ=Asia/Tokyo date +%Y%m%d)"
+  local sha="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+  local existing
+  if ! existing=$(git ls-remote --tags origin "refs/tags/${base}*"); then
+    log "- ship tag -> [WARNING] could not list tags. skipped."
+    return 0
+  fi
+
+  # その日のタグ（base または base-数字）が、もうこのコミットに付いているか
+  local found
+  found=$(echo "$existing" | grep "^$sha" | sed 's#.*refs/tags/##; s#\^{}$##' | grep -E "^${base}(-[0-9]+)?$" | head -n 1)
+  if [ -n "$found" ]; then
+    log "- ship tag -> already tagged: $found"
+    return 0
+  fi
+
+  local name="$base" n=2
+  while echo "$existing" | grep -q "refs/tags/${name}$"; do
+    name="${base}-${n}"
+    n=$((n + 1))
+  done
+
+  if git tag "$name" "$sha" && git push origin "refs/tags/$name"; then
+    log "- ship tag -> $name"
+  else
+    log "- ship tag -> [WARNING] could not push tag $name. skipped. (deploy.yml に permissions: contents: write が要るかもしれません)"
+  fi
+  return 0
+}
+
 do_sync
+
+ship_tag
 
 exit 0

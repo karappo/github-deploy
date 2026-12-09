@@ -42,6 +42,7 @@ flowchart LR
 - **ブランチごとの環境切り替え** — 環境変数の命名規則で本番・ステージング等を自動判別
 - **カスタマイズ可能な前後処理** — [include file](#include-file)で同期前後に任意のスクリプトを実行
 - **除外ファイル指定** — [ignore file](#ignore-file)でデプロイ対象外を管理
+- **本番へのデプロイにタグを付ける** — 成功したら `ship-YYYYMMDD` のタグを自動で付ける（[本番へのデプロイ後のタグ](#本番へのデプロイ後のタグ)）
 - **手元からも実行できる** — IP 制限などで GitHub Actions から接続できないサーバーには、同じ設定・include file・ignore file のまま手元の mac から実行できる（[手元版](local/README.md)）
 
 > **Note**
@@ -196,6 +197,27 @@ WordPress 用 include（`wordpress/`）を使う場合の追加変数:
 | `DEP_MAINTENANCE_RETRIES` | 例: `3` | メンテ ON / OFF の試行回数。既定 `3`（5 秒間隔）。SSH/FTP の連続接続を制限するホスト向け |
 | `DEP_MAINTENANCE_SKIP` | `1` | メンテ表示を一切行わない。メンテ ON に失敗するとデプロイは中断するため、どうしても設置できないサイトを配信するための逃げ道 |
 | `DEP_WP_SKIP_VERSION_CHECK` | `1` | デプロイ前のコアバージョン照合を行わない。サーバ側の方が新しいと中断するため、巻き戻りを承知で配信するための逃げ道 |
+
+## 本番へのデプロイ後のタグ
+
+本番（`main` または `master`）へのデプロイが成功すると、デプロイしたコミットに `ship-YYYYMMDD`（日本時間の日付）のタグを付けて push します。いつ何を本番に出したかを、タグで追えるようにするためです。
+
+- 同じ日の2回目以降は `ship-YYYYMMDD-2`、`ship-YYYYMMDD-3` …
+- 同じコミットにその日のタグがもう付いていれば（ジョブの再実行など）、付けません
+- タグを付けられなかったとき（権限がないなど）は、ログに `[WARNING]` を出すだけで、デプロイは成功のままにします
+- GitHub Actions の外（[手元版](local/README.md)）では付けません
+
+| 変数名 | 値 | 説明 |
+|:--|:--|:--|
+| `DEP_SHIP_TAG` | `false` | タグを付けない |
+| `DEP_SHIP_TAG_PREFIX` | 例: `nouhin-` | タグの頭の部分。既定 `ship-` |
+
+タグの push には、ワークフローのトークンに書き込みの権限が要ります。ログに `could not push tag` と出るときは、`deploy.yml` に次を足してください。
+
+```yaml
+permissions:
+  contents: write
+```
 
 ## Include file
 
