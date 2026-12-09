@@ -127,7 +127,8 @@ do_sync()
 
   if type after_sync 1>/dev/null 2>/dev/null; then
     # detect after_sync method
-    echo -n "$log_label- after_sync -> Processing... "
+    # after_sync が出すログ（パーミッション設定など）を次の行から始められるよう、ここで改行する
+    log "- after_sync -> Processing..."
     after_sync
     log " -> Done."
   fi
