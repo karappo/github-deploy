@@ -154,6 +154,12 @@ _dep_maint_put(){
   " 2>&1)"
   local rc=$?
   if [ $rc -eq 0 ] && [ "$_dep_maint_out" = "__DEP_NO_WP_DIR__" ]; then
+    # 直前のバージョン確認でサーバーの WordPress を読めていたなら、初回のデプロイではない。
+    # 一時的に見えていないだけ（Heteml で実際に起きた）なので、失敗として再試行させる
+    if [ "${_dep_remote_wp_seen:-0}" = "1" ]; then
+      _dep_maint_out="直前に読めた $DEP_WP_DIR が見えません（サーバーの一時的な不調の可能性）"
+      return 1
+    fi
     _dep_maint_skipped=1
     _dep_maint_out=""
   fi
@@ -343,6 +349,9 @@ check_wp_core_version(){
     log "- WP core version -> skipped (サーバ側の version.php を取得できませんでした / repo: $local_ver)"
     return 0
   fi
+
+  # サーバーに WordPress があることを覚えておく（_dep_maint_put が初回のデプロイかどうかの判断に使う）
+  _dep_remote_wp_seen=1
 
   if [ "$local_ver" = "$remote_ver" ]; then
     printf '\n'
