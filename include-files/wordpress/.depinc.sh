@@ -100,11 +100,14 @@ _dep_lftp(){
 # コマンドは引数ではなく標準入力で渡し、リモートの sh に実行させる。
 # 引数で渡すとリモートのログインシェルが解釈するため、ログインシェルが csh のホスト
 # （さくらのレンタルサーバーの初期設定）では f=... の代入や $(...) が通らず失敗する。
+#
+# DEP_TARGET_GUARD は deploy.sh が用意する「目印の確認」。別の場所につながったときは、
+# コマンドを実行せずに終了コード 97 を返す（手元版など、用意されていないときは何もしない）。
 _dep_ssh(){
   if [ "${DEP_PORT:+x}" = "x" ]; then
-    printf '%s\n' "$1" | ssh "$DEP_USER@$DEP_HOST" -p "$DEP_PORT" 'sh -s'
+    printf '%s\n' "${DEP_TARGET_GUARD:-}" "$1" | ssh "$DEP_USER@$DEP_HOST" -p "$DEP_PORT" 'sh -s'
   else
-    printf '%s\n' "$1" | ssh "$DEP_USER@$DEP_HOST" 'sh -s'
+    printf '%s\n' "${DEP_TARGET_GUARD:-}" "$1" | ssh "$DEP_USER@$DEP_HOST" 'sh -s'
   fi
 }
 
@@ -332,7 +335,20 @@ check_wp_core_version(){
   if [ "$DEP_COMMAND" = "lftp" ]; then
     remote_raw="$(_dep_lftp "cat \"$remote_file\"" 2>/dev/null)"
   else
-    remote_raw="$(_dep_ssh "cat '$remote_file'" 2>/dev/null)"
+    # 別の場所につながった（97）ときや接続できない（255）ときは、確認を飛ばさずやり直す
+    local attempts="${DEP_MAINTENANCE_RETRIES:-6}" i rc
+    for (( i = 1; i <= attempts; i++ )); do
+      remote_raw="$(_dep_ssh "cat '$remote_file'" 2>/dev/null)"
+      rc=$?
+      case "$rc" in 97|255) ;; *) break ;; esac
+      printf '\n'
+      log "- WP core version -> 失敗 ($i/$attempts、終了コード $rc)"
+      if [ "$i" -eq "$attempts" ]; then
+        log "- WP core version -> [ERROR] サーバーのバージョンを確かめられないため中断します。サイトにはまだ何も配信していません"
+        exit 1
+      fi
+      sleep 5
+    done
   fi
 
   local local_ver remote_ver

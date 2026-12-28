@@ -191,6 +191,22 @@ on:
 | `DEP_[BRANCH]_PORT` | 例: `2222` | rsync で 22 番以外のポートを使用する場合 |
 | `DEP_[BRANCH]_INCLUDE_FILE` | 例: `./.depinc.sh` | [include file](#include-file) のパスまたは URL |
 | `DEP_[BRANCH]_IGNORE_FILE` | 例: `./.depignore` | [ignore file](#ignore-file) のパスまたは URL。未指定時は[デフォルト](https://raw.githubusercontent.com/karappo/github-deploy/refs/heads/main/.depignore)を使用 |
+| `DEP_[BRANCH]_URL` | 例: `https://example.com` | `HOST_DIR` に対応する公開 URL。[デプロイ先の確認](#デプロイ先の確認)を公開側から行う。**Heteml では指定を推奨** |
+| `DEP_[BRANCH]_URL_AUTH` | 例: `user:pass` | 上の URL に Basic 認証があるとき。Secrets から渡す |
+| `DEP_TARGET_RETRIES` | 例: `3` | デプロイ先の確認の試行回数。既定 `6`（5 秒間隔） |
+| `DEP_TARGET_CHECK` | `false` | デプロイ先の確認をしない |
+| `DEP_SYNC_RETRIES` | 例: `3` | rsync の試行回数。既定 `6`（5 秒間隔）。デプロイ先が見えない・通信が切れた・別の場所につながった・接続できないとき（終了コード 11・12・97・255）だけやり直す |
+
+#### デプロイ先の確認
+
+同じホストの同じパスでも、接続によって公開されていない別のディレクトリにつながるホストがあります（Heteml。[#13](https://github.com/karappo/github-deploy/issues/13)）。そこに書き込んで成功扱いにしないよう、rsync では次の確認をします。
+
+1. その回だけの名前の目印（`dep-check-xxxx.txt`）をデプロイ先に置く
+2. 目印が正しい場所にあるかを確かめる。`DEP_[BRANCH]_URL` があれば公開側から読み、なければ別の接続2回で見えるかを調べる。違えば、名前を変えて置き直す
+3. 以後の処理（rsync と、WordPress 用 include のサーバー側の処理）は、同じ接続の中で目印を確かめてから行う。目印がなければ何もせず、つなぎ直す
+4. 最後に目印を消す
+
+確かめられなければ、何も配信せずに中断します。デプロイ先のディレクトリがまだないとき（初回）は、確認を飛ばします。lftp では確認しません。
 
 WordPress 用 include（`wordpress/`）を使う場合の追加変数:
 

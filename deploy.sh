@@ -28,6 +28,7 @@ download()
 # 'mkdir "…" failed: No such file or directory' で終了コード 11）。何度実行しても結果は同じなので、やり直してよい。
 #   11  ファイルの入出力のエラー（デプロイ先が見えない、など）
 #   12  通信の途中で切れた
+#   97  目印がなく、別の場所につながったとみられる（下の「デプロイ先の確認」）
 #   255 ssh で接続できない
 #   DEP_SYNC_RETRIES=6  試行回数（5 秒間隔）
 rsync_with_retry()
@@ -37,7 +38,7 @@ rsync_with_retry()
     "$@"
     rc=$?
     case "$rc" in
-      11|12|255) ;;
+      11|12|97|255) ;;
       *) return "$rc" ;;
     esac
     log "- sync -> 失敗 ($i/$attempts、rsync の終了コード $rc)"
@@ -45,6 +46,135 @@ rsync_with_retry()
     i=$((i + 1))
     sleep 5
   done
+}
+
+# ----------------
+# デプロイ先の確認（rsync のみ）
+#
+# 同じホストの同じパスなのに、接続によって別のディレクトリにつながるホストがある（Heteml で約30回に1回。
+# https://github.com/karappo/github-deploy/issues/13）。そこに書き込むと、公開されていないのにデプロイは成功してしまう。
+# そこで、その回だけの名前の目印をデプロイ先に置き、以後の処理（rsync と include の _dep_ssh）は、
+# 同じ接続の中で目印を確かめてから行う。目印が無ければ終了コード 97 で止まり、つなぎ直す。
+#
+# 目印そのものを別の場所に置いてしまわないよう、置いた後にも確かめる。
+#   DEP_[BRANCH]_URL があるとき  公開側から目印を読めるか（確実）
+#   ないとき                     別の接続2回でも目印が見えるか
+#
+#   DEP_[BRANCH]_URL=https://example.com  デプロイ先ディレクトリに対応する公開 URL
+#   DEP_[BRANCH]_URL_AUTH=user:pass       その URL の Basic 認証
+#   DEP_TARGET_RETRIES=6                  目印を置く試行回数（5 秒間隔）
+#   DEP_TARGET_CHECK=false                この確認をしない
+
+# include の _dep_ssh が、送るコマンドの先頭に付ける。目印を置けるまでは空
+DEP_TARGET_GUARD=""
+target_marker=""
+target_markers=""
+
+# DEP_[BRANCH]_$1、無ければ DEP_REMOTE_$1 の値を出す（記号を含む値もそのまま扱う）
+target_param()
+{
+  local name="DEP_${GITHUB_REF_NAME^^}_$1" remote="DEP_REMOTE_$1" val=""
+  [[ "$name" =~ ^[A-Z0-9_]+$ ]] && val="${!name:-}"
+  printf '%s' "${val:-${!remote:-}}"
+}
+
+target_ssh()
+{
+  local cmd=(ssh)
+  [ "${DEP_PASSWORD:+x}" = "x" ] && cmd=(sshpass -p "$DEP_PASSWORD" ssh)
+  [ "${DEP_PORT:+x}" = "x" ] && cmd+=(-p "$DEP_PORT")
+  printf '%s\n' "$1" | "${cmd[@]}" "$DEP_USER@$DEP_HOST" 'sh -s'
+}
+
+# 置いた目印が、公開されている場所にあるかを確かめる（0 = 確かめられた / 1 = 違う場所 / 2 = 確かめられない）
+target_verify()
+{
+  local url auth i res code
+  url="$(target_param URL)"
+
+  if [ -z "$url" ]; then
+    for i in 1 2; do
+      target_ssh "[ -f '$DEP_HOST_DIR/$target_marker' ]" || return 1
+    done
+    return 0
+  fi
+
+  auth="$(target_param URL_AUTH)"
+  local opts=(-sL --max-time 15 -w '\n%{http_code}')
+  [ -n "$auth" ] && opts+=(-u "$auth")
+  for i in 1 2 3; do
+    # ?$i は、1回目の 404 がキャッシュされていても読み直すため
+    res="$(curl "${opts[@]}" "${url%/}/$target_marker?$i")"
+    code="${res##*$'\n'}"
+    [ "$code" = "200" ] && [ "${res%$'\n'*}" = "$target_marker" ] && return 0
+    [ "$i" -lt 3 ] && sleep 2
+  done
+  log "- target -> 公開側で目印を読めません（HTTP $code）: ${url%/}/"
+  case "$code" in
+    200|404) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+target_mark()
+{
+  [ "$DEP_COMMAND" = "rsync" ] || return 0
+  if [ "${DEP_TARGET_CHECK:-true}" = "false" ]; then
+    log "- target -> skipped (DEP_TARGET_CHECK=false)"
+    return 0
+  fi
+
+  local attempts="${DEP_TARGET_RETRIES:-6}" i rc missing=0
+  for (( i = 1; i <= attempts; i++ )); do
+    # 名前は毎回変える。同じ名前だと、別の場所と本来の場所の両方に目印ができ、見分けられなくなる
+    target_marker="dep-check-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n').txt"
+    target_markers="$target_markers $target_marker"
+
+    # 前に消しそこねた1日以上前の目印は、ここで片付ける
+    target_ssh "
+      cd '$DEP_HOST_DIR' 2>/dev/null || exit 96
+      find . -maxdepth 1 -type f -name 'dep-check-*.txt' -mtime +0 -exec rm -f {} \;
+      printf '%s' '$target_marker' > '$target_marker' && chmod 644 '$target_marker' && [ -s '$target_marker' ]
+    "
+    rc=$?
+
+    if [ $rc -eq 0 ]; then
+      target_verify
+      rc=$?
+      if [ $rc -eq 0 ]; then
+        DEP_TARGET_GUARD="[ -f '$DEP_HOST_DIR/$target_marker' ] || { echo '目印がありません（本来とは別の場所につながった可能性）'; exit 97; }"
+        log "- target -> OK"
+        return 0
+      fi
+      [ $rc -eq 2 ] && break
+      log "- target -> 失敗 ($i/$attempts): 本来とは別の場所につながった可能性があります"
+    elif [ $rc -eq 96 ]; then
+      missing=$((missing + 1))
+      log "- target -> 失敗 ($i/$attempts): デプロイ先が見えません"
+    else
+      log "- target -> 失敗 ($i/$attempts): 目印を置けません（終了コード $rc）"
+    fi
+    [ "$i" -lt "$attempts" ] && sleep 5
+  done
+
+  # 毎回見えないなら、まだ無い（初回のデプロイ）とみなす。rsync が作るので先に進む
+  if [ "$missing" -eq "$attempts" ]; then
+    log "- target -> skipped (デプロイ先がまだありません。初回のデプロイでなければ HOST_DIR を確認してください)"
+    return 0
+  fi
+
+  log "- target -> [ERROR] デプロイ先を確かめられないため中断します。サイトにはまだ何も配信していません"
+  log "  | まず再実行してください。続くときは DEP_[BRANCH]_URL（デプロイ先に対応する公開 URL）と DEP_[BRANCH]_URL_AUTH（Basic 認証）を確認してください"
+  log "  | 確認せずに配信してよい場合のみ、DEP_TARGET_CHECK: false を指定してください"
+  exit 1
+}
+
+# 目印を消す。残っても害はなく、次のデプロイ以降に片付くので、失敗しても何もしない
+target_unmark()
+{
+  [ -n "$target_markers" ] || return 0
+  target_ssh "cd '$DEP_HOST_DIR' 2>/dev/null && rm -f $target_markers" >/dev/null 2>&1
+  return 0
 }
 
 do_sync()
@@ -88,9 +218,19 @@ do_sync()
       opt_exclude="--exclude-from=$DEP_IGNORE_FILE"
     fi
 
+    # 目印を確かめてから、同じ接続のまま rsync を動かす。目印は --delete で消さない。
+    # sh -c で包むのは、ログインシェルが csh のホストでも通るようにするため
+    opt_target=()
+    if [ -n "$DEP_TARGET_GUARD" ]; then
+      opt_target=(
+        --exclude='/dep-check-*.txt'
+        --rsync-path="sh -c 'test -f \"$DEP_HOST_DIR/$target_marker\" || { echo \"no marker: connected to another directory\" >&2; exit 97; }; exec rsync \"\$@\"' rsync"
+      )
+    fi
+
     if [ "${DEP_PASSWORD:+isexists}" = "isexists" ]; then
       log '- rsync with password'
-      if rsync_with_retry sshpass -p "$DEP_PASSWORD" rsync -aIzh --perms --owner --group --stats --delete -e ssh "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
+      if rsync_with_retry sshpass -p "$DEP_PASSWORD" rsync -aIzh --perms --owner --group --stats --delete -e ssh "${opt_target[@]}" "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
         log "- sync -> done."
       else
         log "- sync -> [ERROR]"
@@ -105,7 +245,7 @@ do_sync()
       if [ "${DEP_PORT:+isexists}" = "isexists" ]; then
         # Specific port
         log "- rsync port: $DEP_PORT"
-        if rsync_with_retry rsync -aIzh --perms --owner --group --stats --delete -e "ssh -p $DEP_PORT" "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
+        if rsync_with_retry rsync -aIzh --perms --owner --group --stats --delete -e "ssh -p $DEP_PORT" "${opt_target[@]}" "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
           log "- sync -> done."
         else
           log "- sync -> [ERROR]"
@@ -114,7 +254,7 @@ do_sync()
       else
         # Default port
         log '- rsync default port'
-        if rsync_with_retry rsync -aIzh --perms --owner --group --stats --delete "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
+        if rsync_with_retry rsync -aIzh --perms --owner --group --stats --delete "${opt_target[@]}" "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
           log "- sync -> done."
         else
           log "- sync -> [ERROR]"
@@ -251,7 +391,18 @@ fi
 # include で on_teardown が定義されていれば、スクリプト終了時（成功・失敗・中断の
 # いずれでも）必ず実行する。同期失敗時は after_sync が呼ばれないため、メンテナンス
 # 表示の解除などの後始末をここで保証する。
-trap 'type on_teardown >/dev/null 2>&1 && on_teardown' EXIT
+# on_teardown は失敗すると exit するので、その後の目印の片付けが飛ばないようサブシェルで呼ぶ
+# （exit したときだけ失敗にする。戻り値は以前と同じく見ない）
+finish()
+{
+  local rc=$?
+  if type on_teardown >/dev/null 2>&1; then
+    ( on_teardown; exit 0 ) || rc=1
+  fi
+  target_unmark
+  exit "$rc"
+}
+trap finish EXIT
 
 # ----------------
 # ship tag
@@ -303,6 +454,8 @@ ship_tag()
   fi
   return 0
 }
+
+target_mark
 
 do_sync
 
