@@ -429,8 +429,9 @@ after_sync(){
   # パーミッション設定は SSH 前提。lftp(FTP) では実施できないため skip。
   if [ "$DEP_COMMAND" != "lftp" ]; then
     # サーバーが返す行にも [DEPLOY] を付けて、ほかのログとそろえる
+    # 移動できないまま進むと、ログイン直後の場所（ほかのサイトも入っている）の権限を変えてしまうので、必ず止める
     _dep_ssh "
-      cd '$DEP_HOST_DIR'
+      cd '$DEP_HOST_DIR' || { echo 'デプロイ先に移動できないため、パーミッションを変更しません。wp-config.php などの権限を確認してください'; exit 1; }
       echo '--- Set Permissions -------------'
       find ./ -type d -exec chmod 705 {} \;
       find ./ -type f -exec chmod 604 {} \;
