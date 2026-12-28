@@ -46,9 +46,9 @@
 #       同期に時間がかかるサイトでは、ワークフローの env で伸ばすこと:
 #         env:
 #           DEP_MAINTENANCE_MAX_MINUTES: 30
-#   DEP_MAINTENANCE_RETRIES     メンテ ON / OFF の試行回数。既定 3（5 秒間隔）
-#       ホストによっては SSH/FTP の連続接続が弾かれることがあるため、間隔を空けて
-#       やり直す。
+#   DEP_MAINTENANCE_RETRIES     メンテ ON / OFF とパーミッション設定の試行回数。既定 6（5 秒間隔）
+#       ホストによっては SSH/FTP の連続接続が弾かれたり、デプロイ先が一時的に見えなく
+#       なったりすることがあるため、間隔を空けてやり直す。
 #   DEP_MAINTENANCE_SKIP        1 にするとメンテ表示を一切行わない。
 #       メンテ ON に失敗するとデプロイは中断するため、どうしても設置できないサイトを
 #       それでも配信したいときの逃げ道。同期中の壊れた状態がユーザに見えるのを承知で
@@ -196,8 +196,14 @@ _dep_maint_rm(){
   # 持ち帰る。「なぜ消えないのか」が分かるのはこの瞬間だけで、後から SSH で見に行っても
   # 状況（特にパーミッション）は after_sync の chmod で変わってしまっている。
   # 書き直すのはファイルがあるときだけ（無いときに作らない）。書けなくても黙って消しに進む。
+  # メンテを ON にしたのに親ディレクトリごと見えないときは、消えたのではなく一時的に見えていないだけ
+  # （Heteml で実際に起き、解除したつもりで 503 のまま残った）なので、失敗として再試行させる。
   _dep_maint_out="$(_dep_ssh "
     f='$_dep_maint_file'
+    if [ '$_dep_maint_is_on' = 1 ] && [ ! -d \"\$(dirname \"\$f\")\" ]; then
+      echo '$DEP_WP_DIR が見えないため、消えたか確かめられません（サーバーの一時的な不調の可能性）'
+      exit 1
+    fi
     [ -e \"\$f\" ] && printf '%s' '$expired' 2>/dev/null > \"\$f\"
     rm -f \"\$f\"
     [ -e \"\$f\" ] || exit 0
@@ -215,7 +221,7 @@ _dep_maint_rm(){
 # リトライの主目的は、SSH/FTP の接続が一時的に弾かれるホストへの対策。間隔を空けて試す。
 _dep_maint_retry(){
   local fn="$1" label="$2"
-  local attempts="${DEP_MAINTENANCE_RETRIES:-3}"
+  local attempts="${DEP_MAINTENANCE_RETRIES:-6}"
   local i
 
   for (( i = 1; i <= attempts; i++ )); do
@@ -438,16 +444,28 @@ after_sync(){
   # パーミッション設定は SSH 前提。lftp(FTP) では実施できないため skip。
   if [ "$DEP_COMMAND" != "lftp" ]; then
     # サーバーが返す行にも [DEPLOY] を付けて、ほかのログとそろえる
-    # 移動できないまま進むと、ログイン直後の場所（ほかのサイトも入っている）の権限を変えてしまうので、必ず止める
-    _dep_ssh "
-      cd '$DEP_HOST_DIR' || { echo 'デプロイ先に移動できないため、パーミッションを変更しません。wp-config.php などの権限を確認してください'; exit 1; }
+    # 移動できないまま進むと、ログイン直後の場所（ほかのサイトも入っている）の権限を変えてしまうので、必ず止める。
+    # デプロイ先が一時的に見えないだけのことがあるので、間隔を空けてやり直す
+    local attempts="${DEP_MAINTENANCE_RETRIES:-6}" i
+    for (( i = 1; i <= attempts; i++ )); do
+      _dep_ssh "
+      cd '$DEP_HOST_DIR' || exit 1
       echo '--- Set Permissions -------------'
       find ./ -type d -exec chmod 705 {} \;
       find ./ -type f -exec chmod 604 {} \;
       find ./ -name .htaccess -exec chmod 604 {} \;
       find ./ -name wp-config.php -exec chmod 400 {} \;
       echo '---------------------------------'
-    " 2>&1 | while IFS= read -r l; do log "$l"; done
+      " 2>&1 | while IFS= read -r l; do log "$l"; done
+      [ "${PIPESTATUS[0]}" -eq 0 ] && break
+      log "- permissions -> 失敗 ($i/$attempts)"
+      if [ "$i" -lt "$attempts" ]; then
+        sleep 5
+      else
+        # 配信は済んでいるので、デプロイは失敗にしない
+        log "- permissions -> [WARNING] パーミッションを設定できませんでした。wp-config.php などの権限を確認してください"
+      fi
+    done
   fi
 
   # サイト固有の処理（.depinc-extra.sh で定義。無ければ何もしない）

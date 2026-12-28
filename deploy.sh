@@ -10,6 +10,31 @@ log()
   echo "$log_label$1"
 }
 
+# rsync を実行し、サーバーの一時的な不調とみられる失敗なら間隔を空けてやり直す
+#
+# あるはずのデプロイ先が、接続によって一時的に見えなくなるホストがある（Heteml で実際に起きた。
+# 'mkdir "…" failed: No such file or directory' で終了コード 11）。何度実行しても結果は同じなので、やり直してよい。
+#   11  ファイルの入出力のエラー（デプロイ先が見えない、など）
+#   12  通信の途中で切れた
+#   255 ssh で接続できない
+#   DEP_SYNC_RETRIES=6  試行回数（5 秒間隔）
+rsync_with_retry()
+{
+  local attempts="${DEP_SYNC_RETRIES:-6}" i=1 rc
+  while :; do
+    "$@"
+    rc=$?
+    case "$rc" in
+      11|12|255) ;;
+      *) return "$rc" ;;
+    esac
+    log "- sync -> 失敗 ($i/$attempts、rsync の終了コード $rc)"
+    [ "$i" -lt "$attempts" ] || return "$rc"
+    i=$((i + 1))
+    sleep 5
+  done
+}
+
 do_sync()
 {
   # ----------------
@@ -53,7 +78,7 @@ do_sync()
 
     if [ "${DEP_PASSWORD:+isexists}" = "isexists" ]; then
       log '- rsync with password'
-      if sshpass -p "$DEP_PASSWORD" rsync -aIzh --perms --owner --group --stats --delete -e ssh "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
+      if rsync_with_retry sshpass -p "$DEP_PASSWORD" rsync -aIzh --perms --owner --group --stats --delete -e ssh "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
         log "- sync -> done."
       else
         log "- sync -> [ERROR]"
@@ -68,7 +93,7 @@ do_sync()
       if [ "${DEP_PORT:+isexists}" = "isexists" ]; then
         # Specific port
         log "- rsync port: $DEP_PORT"
-        if rsync -aIzh --perms --owner --group --stats --delete -e "ssh -p $DEP_PORT" "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
+        if rsync_with_retry rsync -aIzh --perms --owner --group --stats --delete -e "ssh -p $DEP_PORT" "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
           log "- sync -> done."
         else
           log "- sync -> [ERROR]"
@@ -77,7 +102,7 @@ do_sync()
       else
         # Default port
         log '- rsync default port'
-        if rsync -aIzh --perms --owner --group --stats --delete "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
+        if rsync_with_retry rsync -aIzh --perms --owner --group --stats --delete "$opt_exclude" . "$DEP_USER@$DEP_HOST:$DEP_HOST_DIR"; then
           log "- sync -> done."
         else
           log "- sync -> [ERROR]"
