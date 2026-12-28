@@ -10,6 +10,18 @@ log()
   echo "$log_label$1"
 }
 
+# $1 の URL を $2 に保存する
+#
+# raw.githubusercontent.com は、混雑していると一時的に 503 などを返す（実際に起きた）。
+# 一時的なエラー（408・429・500・502・503・504、接続の拒否、時間切れ）なら 5 秒おきに 6 回までやり直す。
+# -f は、エラーのときに返ってきた本文を保存させないため。
+# curl 8.14.1 は --retry を付けると 404 でも終了コード 0 を返すので、保存できたことも確かめる
+download()
+{
+  rm -f "$2"
+  curl -fsSL --retry 6 --retry-delay 5 --retry-connrefused -o "$2" "$1" && [ -s "$2" ]
+}
+
 # rsync を実行し、サーバーの一時的な不調とみられる失敗なら間隔を空けてやり直す
 #
 # あるはずのデプロイ先が、接続によって一時的に見えなくなるホストがある（Heteml で実際に起きた。
@@ -55,7 +67,7 @@ do_sync()
   # download defaults if ignore file isn't exists
   if [ ${DEP_IGNORE_FILE:-isnil} = "isnil" -o ! -f "$DEP_IGNORE_FILE" ]; then
     log "| Downloading default ignore file..."
-    if wget -O .depignore https://raw.githubusercontent.com/karappo/github-deploy/refs/heads/main/.depignore; then
+    if download https://raw.githubusercontent.com/karappo/github-deploy/refs/heads/main/.depignore .depignore; then
       log "| -> Done."
       DEP_IGNORE_FILE=$PWD/.depignore
     else
@@ -218,7 +230,7 @@ fi
 if [ "${DEP_INCLUDE_FILE:+isexists}" = "isexists" ]; then
   if [ "${DEP_INCLUDE_FILE:0:7}" = "http://" -o "${DEP_INCLUDE_FILE:0:8}" = "https://" ]; then
     log "| Downloading include file..."
-    if wget -O .depinc.sh $DEP_INCLUDE_FILE; then
+    if download "$DEP_INCLUDE_FILE" .depinc.sh; then
       log "| -> Done."
       DEP_INCLUDE_FILE=$PWD/.depinc.sh
     else

@@ -121,7 +121,9 @@ jobs:
           DEP_MAIN_USER: username
           DEP_MAIN_HOST_DIR: /home/username/www
         run: |
-          curl -sS https://raw.githubusercontent.com/karappo/github-deploy/refs/heads/main/deploy.sh | bash
+          # GitHub の一時的なエラーでは取得をやり直す。ファイルに保存してから実行し、エラー画面などを実行しないようにする
+          curl -fsSL --retry 6 --retry-delay 5 --retry-connrefused -o "$RUNNER_TEMP/deploy.sh" https://raw.githubusercontent.com/karappo/github-deploy/refs/heads/main/deploy.sh
+          bash "$RUNNER_TEMP/deploy.sh"
 ```
 
 > **Note**
@@ -156,7 +158,9 @@ on:
           DEP_STAGING_USER: username
           DEP_STAGING_HOST_DIR: /home/username/stg
         run: |
-          curl -sS https://raw.githubusercontent.com/karappo/github-deploy/refs/heads/main/deploy.sh | bash
+          # GitHub の一時的なエラーでは取得をやり直す。ファイルに保存してから実行し、エラー画面などを実行しないようにする
+          curl -fsSL --retry 6 --retry-delay 5 --retry-connrefused -o "$RUNNER_TEMP/deploy.sh" https://raw.githubusercontent.com/karappo/github-deploy/refs/heads/main/deploy.sh
+          bash "$RUNNER_TEMP/deploy.sh"
 ```
 
 ### 5. 動作確認
